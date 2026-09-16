@@ -12,18 +12,31 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Cargar el modelo pre-entrenado al iniciar
-# Asume que el archivo 'modelo_entrenado.pt' está en la misma carpeta
-MODEL_PATH = "modelo_entrenado.pt"
-if os.path.exists(MODEL_PATH):
+# Cargar el modelo pre-entrenado al iniciar (prioriza el nuevo best(1).pt)
+MODEL_CANDIDATES = ["best(1).pt", "best.pt", "modelo_entrenado.pt"]
+MODEL_PATH = None
+
+for candidate in MODEL_CANDIDATES:
+    if os.path.exists(candidate):
+        MODEL_PATH = candidate
+        break
+
+if MODEL_PATH and os.path.exists(MODEL_PATH):
+    print(f"Cargando modelo YOLO desde: {MODEL_PATH}")
     model = YOLO(MODEL_PATH)
+    print(f"Clases del modelo cargado: {model.names}")
 else:
     model = None
-    print(f"Advertencia: No se encontró el modelo en {MODEL_PATH}")
+    print(f"Advertencia: No se encontró ningún modelo en los candidatos: {MODEL_CANDIDATES}")
 
 @app.get("/")
 def read_root():
-    return {"message": "Parking Detection Microservice is running. Visita /docs para probar."}
+    return {
+        "message": "Parking Detection Microservice is running. Visita /docs para probar.",
+        "model_loaded": model is not None,
+        "model_path": MODEL_PATH,
+        "classes": model.names if model else {}
+    }
 
 @app.post("/predict")
 async def predict_parking(file: UploadFile = File(...)):
@@ -53,23 +66,34 @@ async def predict_parking(file: UploadFile = File(...)):
             confidence = float(box.conf[0])
             x1, y1, x2, y2 = box.xyxy[0].tolist()
             
-            class_name = model.names[class_id]
+            raw_class_name = str(model.names.get(class_id, class_id)).strip().lower()
 
-            if class_name == "free_space":
+            # Soporte completo para el nuevo modelo (vacio, ocupado) y modelos previos (free_space, occupied_space)
+            if raw_class_name in ["vacio", "vacío", "free_space", "free", "libre", "empty"]:
+                standard_name = "free_space"
                 free_count += 1
-            elif class_name == "occupied_space":
+            elif raw_class_name in ["ocupado", "occupied_space", "occupied", "busy"]:
+                standard_name = "occupied_space"
                 occupied_count += 1
+            else:
+                standard_name = raw_class_name
+                # Fallback por índice numérico si las etiquetas son 0 = vacio, 1 = ocupado
+                if class_id == 0:
+                    standard_name = "free_space"
+                    free_count += 1
+                elif class_id == 1:
+                    standard_name = "occupied_space"
+                    occupied_count += 1
 
             detections.append({
                 "class_id": class_id,
-                "class_name": class_name,
+                "class_name": standard_name,
+                "raw_label": raw_class_name,
                 "confidence": round(confidence, 4),
                 "bbox": [round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2)]
             })
 
-        # La lógica de "isOccupied" general podría ser que si hay al menos un lugar libre,
-        # el estacionamiento (recinto) no está completamente ocupado.
-        # O si es una foto de un solo cajón, dependemos de class_name.
+        # Recinto completamente ocupado si no hay plazas libres y hay al menos 1 ocupada
         is_occupied = free_count == 0 and occupied_count > 0
 
         return {
@@ -77,7 +101,8 @@ async def predict_parking(file: UploadFile = File(...)):
                 "free_spaces": free_count,
                 "occupied_spaces": occupied_count,
                 "total_spaces": free_count + occupied_count,
-                "is_fully_occupied": is_occupied
+                "is_fully_occupied": is_occupied,
+                "model_used": MODEL_PATH
             },
             "detections": detections
         }
