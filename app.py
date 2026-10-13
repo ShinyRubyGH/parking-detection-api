@@ -12,6 +12,16 @@ app = FastAPI(
     version="1.0.0"
 )
 
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # Cargar el modelo pre-entrenado al iniciar (prioriza el nuevo best(1).pt)
 MODEL_CANDIDATES = ["best(1).pt", "best.pt", "modelo_entrenado.pt"]
 MODEL_PATH = None
